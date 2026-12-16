@@ -332,6 +332,7 @@ Section tags such as `[Verse]` and `[Chorus]` structure the lyrics. `vocal_langu
 - **Loading** — `from_pretrained` resolves when all selected weights are ready for the [chosen placement](#memory-and-speed).
   - `progress_callback` reports progress per component. A `phase: "loaded"` event marks completion for that component only. Use `loaded` and `total` for byte progress when available. Bonsai Image also reports tensor counts in `processed`.
   - The browser can reuse cached ranges across visits and resume interrupted downloads. Local reads may report `fromCache: true`. Keep these events separate from generation progress because components can upload from the cache during inference.
+  - Where the browser supports the [Cross-Origin Storage API](https://github.com/WICG/cross-origin-storage) (today through the [COS extension](https://goo.gle/cos-extension)), weight files are shared across sites by their SHA-256 hash: a model another site already downloaded loads without a download. It needs no code.
 - **Generating** — A call's `progress_callback(stage, step, total)` reports each stage as it starts and each denoising step as `("denoise", step, total)`.
   - For Bonsai, display `step` as received on `"denoise"`. It counts completed GPU steps starting at 1. The zero-based `callback_on_step_end` can run as soon as a step is submitted, before the GPU finishes it. Request latents only if you need to inspect or change them.
 - **Cancelling**

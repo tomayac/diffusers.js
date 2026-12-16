@@ -6,9 +6,10 @@ import {
   type SafeTensorsHeader,
 } from "./metadata.ts";
 import { readSafetensorsHeader } from "./header-reader.ts";
-import { openWeightCache, withByteRangeCache, type ByteRangeCache } from "../io/byte-range-cache.ts";
+import { defaultByteRangeCache, openWeightCache, withByteRangeCache, type ByteRangeCache } from "../io/byte-range-cache.ts";
 import type { HttpRangeSourceOptions } from "../io/http-byte-source.ts";
 import { countReads, type ReadCounter } from "../io/counted-reads.ts";
+import { dropChunkCacheLater, holdChunkCache, openFromCrossOriginStorage } from "../io/cross-origin-storage.ts";
 import type { ResourceReadOptions } from "../io/resource-url.ts";
 
 const DEFAULT_HEADER_PROBE_BYTES = 256 << 10;
@@ -51,6 +52,14 @@ export async function openSafeTensorsLazyWithSource(
   options: SafeTensorsOpenOptions = {},
   openSource: OpenSafeTensorsSource,
 ): Promise<LazySafeTensors> {
+  // A file in Cross-Origin Storage is read from there, like a supplied source, with no chunk cache.
+  const shared = options.source ? null : await openFromCrossOriginStorage(url, options);
+  if (shared?.source) {
+    if (options.cache !== false) {
+      dropChunkCacheLater(options.chunkCache ?? defaultByteRangeCache(options.cacheName ?? DEFAULT_LAZY_DB_NAME), options.cacheKey ?? String(url));
+    }
+    options = { ...options, source: shared.source };
+  }
   const { source, reads, headerProbeBytes = DEFAULT_HEADER_PROBE_BYTES } = options;
   const { cache, cacheKey, meta } = await openWeightCache(url, options, DEFAULT_LAZY_DB_NAME, validateTensorChunkCacheMeta);
   const base = source ?? await openSource(url, options, meta ? {
@@ -61,6 +70,11 @@ export async function openSafeTensorsLazyWithSource(
   } : options);
   try {
     const cached = cache && /^https?:/i.test(base.url) ? withByteRangeCache(base, { cache, cacheKey }) : base;
+    if (cache && cached !== base) {
+      holdChunkCache(cached, cacheKey, shared && {
+        source: base, cache, cacheKey, hash: shared.hash, shareWithAllOrigins: !options.fetch, signal: options.signal ?? reads?.signal,
+      }, meta != null);
+    }
     const input = reads ? countReads(cached, reads) : cached;
     const { header, dataStart } = meta ?? await readSafetensorsHeader(input, headerProbeBytes);
     const size = meta?.size ?? input.size;

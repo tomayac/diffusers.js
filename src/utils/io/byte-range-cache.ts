@@ -28,6 +28,8 @@ export interface ByteRangeCache {
   /** Drop a stale file's metadata and all its chunks. A store without this method is
    *  bypassed when the file changes. */
   delete?(key: string): Promise<unknown>;
+  /** The chunk stored for exactly [begin, end) of `key` as a Blob, or null. Optional. */
+  blob?(key: string, begin: number, end: number): Promise<Blob | null>;
   /** The `[begin, end)` ranges of `key` stored, sorted by begin (they may overlap). Optional. */
   ranges?(key: string): Promise<ReadonlyArray<readonly [number, number]>>;
   /** Every key with a meta blob stored. Optional. */
@@ -283,6 +285,12 @@ export function defaultByteRangeCache(dbName: string): ByteRangeCache | null {
     async putMeta(key, value) {
       const db = await openIdb(dbName);
       await idbRequest(db.transaction(META_STORE_NAME, "readwrite").objectStore(META_STORE_NAME).put(value, key));
+    },
+    async blob(key, begin, end) {
+      const db = await openIdb(dbName);
+      const store = db.transaction(DB_STORE_NAME, "readonly").objectStore(DB_STORE_NAME);
+      const stored: Blob | ArrayBuffer | undefined = await idbRequest(store.get([key, begin, end]));
+      return stored instanceof ArrayBuffer ? new Blob([stored]) : stored ?? null;
     },
     async ranges(key) {
       return rangesFor(await openIdb(dbName), key);

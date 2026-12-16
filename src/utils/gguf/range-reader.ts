@@ -8,13 +8,14 @@ import {
 } from "./reader.ts";
 import { readGGUFHeaderBytes } from "./read-header.ts";
 import { openByteSource } from "../io/byte-source-open.ts";
-import { withByteRangeCache, openWeightCache, type ByteRangeCache } from "../io/byte-range-cache.ts";
+import { defaultByteRangeCache, withByteRangeCache, openWeightCache, type ByteRangeCache } from "../io/byte-range-cache.ts";
 import { prepareLocalWeights } from "../io/local-weights.ts";
 import { readCachedWeightRange, streamRangeChunks } from "../io/stream-range-chunks.ts";
 import { CountedRanges, type RangeEntry } from "../io/chunking.ts";
 import { closeSources } from "../io/drain.ts";
 import type { ByteSource } from "../io/byte-source.ts";
 import { countReads, type ReadCounter } from "../io/counted-reads.ts";
+import { dropChunkCacheLater, holdChunkCache, openFromCrossOriginStorage } from "../io/cross-origin-storage.ts";
 import type { DirectByteDestination } from "../io/direct-byte-destination.ts";
 
 export const GGUF_LAZY_DB_NAME = "gguf-cache-v1";
@@ -57,10 +58,20 @@ export interface OpenLazyGGUFOptions {
   cacheName?: string;
   /** Told each range read, from the network or the cache, for a download's progress. */
   reads?: ReadCounter;
+  /** Read and store the file in Cross-Origin Storage. Defaults to true where the API exists. */
+  crossOriginStorage?: boolean;
 }
 
 /** Open the header and its byte source together so subsequent reads share the same cache. */
 export async function openGGUFSource(url: string | URL, options: OpenLazyGGUFOptions): Promise<{ header: GGUFHeader; source: ByteSource }> {
+  // A file in Cross-Origin Storage is read from there, like a supplied source, with no chunk cache.
+  const shared = options.source ? null : await openFromCrossOriginStorage(url, options);
+  if (shared?.source) {
+    if (options.cache !== false) {
+      dropChunkCacheLater(options.chunkCache ?? defaultByteRangeCache(options.cacheName ?? GGUF_LAZY_DB_NAME), options.cacheKey ?? String(url));
+    }
+    options = { ...options, source: shared.source };
+  }
   const { source, fetch, signal, reads } = options;
   const { cache, cacheKey, meta } = await openWeightCache(url, options, GGUF_LAZY_DB_NAME, validateGGUFHeaderMeta);
   const base = await openByteSource(url, { source, fetch, signal }, meta ? {
@@ -79,6 +90,11 @@ export async function openGGUFSource(url: string | URL, options: OpenLazyGGUFOpt
       } satisfies GGUFHeaderMeta).catch(() => {});
     }
     const input = cache ? withByteRangeCache(base, { cache, cacheKey }) : base;
+    if (cache) {
+      holdChunkCache(input, cacheKey, shared && {
+        source: base, cache, cacheKey, hash: shared.hash, shareWithAllOrigins: !fetch, signal: signal ?? reads?.signal,
+      }, meta != null);
+    }
     const counted = reads ? countReads(input, reads) : input;
     if (!meta && !supplied) reads?.read(base.url, 0, bytes.byteLength, false);
     return { header, source: counted };

@@ -17,6 +17,8 @@ export interface ResourceReadOptions {
   force?: boolean;
   signal?: AbortSignal;
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  /** Read and store weight files in Cross-Origin Storage. Defaults to true where the API exists. */
+  crossOriginStorage?: boolean;
 }
 
 export class ResourceFetchError extends Error {
