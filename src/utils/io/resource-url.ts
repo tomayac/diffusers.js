@@ -19,6 +19,8 @@ export interface ResourceReadOptions {
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
 }
 
+const REFRESH_TIMEOUT_MS = 30_000;
+
 export class ResourceFetchError extends Error {
   url: string;
   status: number;
@@ -39,14 +41,42 @@ export function resolveUrlResource(root: ResourceRoot, rel: string): string {
   return new URL(rel, url).toString();
 }
 
-export async function fetchCachedText(url: string, options: ResourceReadOptions = {}): Promise<string> {
+/** The text each URL had when this page first read it, so that one load never mixes two versions. */
+const pageTexts = new Map<string, Promise<string>>();
+
+/**
+ * Read a text resource. A cached copy is returned without waiting and refreshed in the background
+ * once per page, so an update reaches the next load and loading never blocks on the network or
+ * fails offline. A file under a commit hash never changes and is not refreshed. Within a page,
+ * every read of a URL returns the text of its first read.
+ */
+export function fetchCachedText(url: string, options: ResourceReadOptions = {}): Promise<string> {
+  const key = `${options.cache === false ? "" : options.cacheName ?? "resource-cache-v1"}|${url}`;
+  if (options.force) pageTexts.delete(key);
+  let text = pageTexts.get(key);
+  if (!text) {
+    text = readCachedText(url, options);
+    pageTexts.set(key, text);
+    // A failed read is retried at the next call.
+    text.catch(() => {
+      if (pageTexts.get(key) === text) pageTexts.delete(key);
+    });
+  }
+  return text;
+}
+
+async function readCachedText(url: string, options: ResourceReadOptions): Promise<string> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (typeof fetchImpl !== "function") throw new Error("No fetch implementation available");
   const cache = options.cache === false ? null : await openNamedCache(options, "resource-cache-v1");
   if (cache && !options.force) {
     try {
       const hit = await cache.match(url);
-      if (hit) return await hit.text();
+      if (hit) {
+        const text = await hit.text();
+        if (!isPinnedHubFile(url)) void refreshCachedText(url, cache, fetchImpl);
+        return text;
+      }
     } catch {
       // A browser can evict a cached response or restrict access after opening the cache.
     }
@@ -61,6 +91,22 @@ export async function fetchCachedText(url: string, options: ResourceReadOptions 
     }
   }
   return response.text();
+}
+
+/** Store the current version for the next load. Offline or on any failure, the cached copy stays. */
+async function refreshCachedText(url: string, cache: Cache, fetchImpl: NonNullable<ResourceReadOptions["fetch"]>): Promise<void> {
+  try {
+    const response = await fetchImpl(url, { signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) });
+    if (response.ok) await cache.put(url, response);
+    else await response.body?.cancel();
+  } catch {
+    // Keep the cached copy.
+  }
+}
+
+/** A Hub file under a commit hash (`/resolve/<40 hex>/`) never changes. */
+function isPinnedHubFile(url: string): boolean {
+  return /\/resolve\/[0-9a-f]{40}\//i.test(url);
 }
 
 export function isHttpResource(value: ResourceRoot): boolean {
